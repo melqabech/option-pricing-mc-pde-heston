@@ -1,0 +1,333 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern,microtype}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,graphicx,float,caption}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\graphicspath{{figures/}}
+\newcommand{\E}{\mathbb{E}}
+\title{\textbf{Pricing d'options européennes et à barrière}\\[4pt]
+\large Monte-Carlo contre différences finies, et calibration du modèle de Heston\\
+sur des surfaces de volatilité de marché}
+\author{Mohammed Elqabech\\ \small INSEA -- filière EASBD}
+\date{Décembre 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+Ce projet compare les deux grandes familles de méthodes numériques de pricing, Monte-Carlo et
+différences finies, sur des options dont le prix exact est connu : call européen et calls à barrière
+knock-out sous Black-Scholes. On mesure la vitesse de convergence, l'effet des techniques de réduction
+de variance, le coût de calcul pour une précision donnée et la qualité des Greeks. On calibre ensuite
+le modèle à volatilité stochastique de Heston sur deux surfaces de volatilité implicite publiées
+(DAX, et un indice actions au 1\textsuperscript{er} mars 2010). La calibration du DAX retrouve
+l'erreur de référence publiée (somme des carrés des écarts de volatilité : 177{,}23 contre 177,2).
+Enfin, on price des calls à barrière sous le Heston calibré, par Monte-Carlo à schéma QE : Black-Scholes
+sous-évalue jusqu'à 61\,\% les up-and-out, alors que les deux modèles reproduisent la même option
+vanille à la monnaie.
+\end{abstract}
+
+\section{Objectifs et organisation}
+Le code (Python, dépôt \texttt{option\_pricing}) est organisé en modules indépendants :
+\texttt{black\_scholes} (formules fermées), \texttt{monte\_carlo}, \texttt{finite\_differences},
+\texttt{heston} (fonction caractéristique et formule de Lewis), \texttt{calibration}. Le script
+\texttt{run\_pipeline.py} produit toutes les figures et tables en 1{,}0 minute sur 4 cœurs, et ce
+rapport est généré automatiquement à partir de \texttt{results.json}. 29 tests unitaires vérifient que
+chaque méthode retrouve une valeur de référence (formules fermées, valeur publiée de Fang et Oosterlee
+pour Heston, erreur de calibration publiée par Sepp pour le DAX).
+
+Cas de référence pour la comparaison des méthodes : $S_0=100$, $K=100$, $T=1$ an,
+$r=3\,\%$, $q=0\,\%$, $\sigma=20\,\%$, soit un call Black-Scholes de 9{,}4134.
+
+\section{Méthodes}
+\subsection{Black-Scholes et barrières}
+Sous la probabilité risque-neutre, $dS_t = (r-q)S_t\,dt + \sigma S_t\,dW_t$ et
+\[
+C = S_0 e^{-qT}N(d_1) - K e^{-rT} N(d_2), \qquad
+d_{1,2} = \frac{\ln(S_0/K) + (r-q\pm\sigma^2/2)T}{\sigma\sqrt T}.
+\]
+Pour un call down-and-out de barrière $H\le K$ surveillée en continu (Reiner-Rubinstein),
+$C_{do} = C - C_{di}$ avec
+\[
+C_{di} = S_0 e^{-qT}\Big(\tfrac{H}{S_0}\Big)^{2\lambda}N(y) - K e^{-rT}\Big(\tfrac{H}{S_0}\Big)^{2\lambda-2}N(y-\sigma\sqrt T),\quad
+\lambda = \frac{r-q+\sigma^2/2}{\sigma^2},\quad y = \frac{\ln\big(H^2/(S_0K)\big)}{\sigma\sqrt T}+\lambda\sigma\sqrt T,
+\]
+et une formule analogue pour l'up-and-out. Une surveillance discrète à pas $\Delta t$ s'approche
+par la formule continue appliquée à la barrière déplacée $H e^{\pm 0{,}5826\,\sigma\sqrt{\Delta t}}$
+(Broadie, Glasserman et Kou, 1997).
+
+\subsection{Monte-Carlo}
+$S_T$ est simulé exactement : $S_T = S_0\exp\big((r-q-\sigma^2/2)T+\sigma\sqrt T Z\big)$. Quatre
+améliorations de l'estimateur simple $\hat C = e^{-rT}\frac1N\sum (S_T^{(i)}-K)^+$ sont comparées :
+\begin{itemize}
+\item \textbf{variables antithétiques} : chaque tirage $Z$ est apparié à $-Z$ ;
+\item \textbf{variable de contrôle} : $Y - \beta\,(e^{-rT}S_T - S_0e^{-qT})$, dont l'espérance est connue, avec
+$\beta$ optimal estimé ($\beta^*=\mathrm{Cov}(Y,X)/\mathrm{Var}(X)$) ;
+\item les deux combinées ;
+\item \textbf{quasi-Monte-Carlo} : suite de Sobol brouillée (16 brouillages indépendants pour une erreur-type honnête).
+\end{itemize}
+Les Greeks sont estimés par la méthode \textbf{trajectorielle}
+($\Delta = e^{-rT}\E[\mathbf 1_{S_T>K}S_T/S_0]$), par \textbf{rapport de vraisemblance}
+($\Delta = e^{-rT}\E[(S_T-K)^+\,Z/(S_0\sigma\sqrt T)]$, sans dériver le payoff), par une forme
+\textbf{mixte} pour le gamma, et par \textbf{différences finies à nombres aléatoires communs}.
+Pour les barrières, le log-prix est simulé sur $m$ dates. La surveillance continue est approchée en
+multipliant le payoff par la probabilité que le pont brownien ne touche pas $H$ entre deux dates,
+$1-\exp\!\big(-2\ln(S_i/H)\ln(S_{i+1}/H)/(\sigma^2\Delta t)\big)$, et le call vanille des mêmes
+trajectoires sert de variable de contrôle.
+
+\subsection{Différences finies}
+En log-prix $x=\ln S$ et en temps restant $\tau$, $V_\tau = \tfrac12\sigma^2V_{xx} + (r-q-\tfrac12\sigma^2)V_x - rV$.
+On utilise un $\theta$-schéma avec différences centrées : Crank-Nicolson ($\theta=\frac12$), d'ordre 2 en temps et en
+espace. Le payoff non dérivable au strike excite des oscillations dans le gamma. On les supprime par le
+\textbf{démarrage de Rannacher} (quatre demi-pas d'Euler implicite) et par un \textbf{lissage du payoff}
+(moyenne exacte sur la maille). Le domaine couvre $\pm5\sigma\sqrt T$ autour de $\ln S_0$, avec des conditions
+de Dirichlet. Pour une barrière, le bord du domaine est posé exactement en $\ln H$ avec $V=0$. Delta, gamma et
+theta se lisent sur la grille ($\Gamma = (V_{xx}-V_x)/S^2$).
+
+\subsection{Heston}
+\[
+dS_t = (r-q)S_t\,dt + \sqrt{v_t}S_t\,dW^1_t,\qquad dv_t = \kappa(\theta-v_t)\,dt + \sigma\sqrt{v_t}\,dW^2_t,\qquad d\langle W^1,W^2\rangle_t=\rho\,dt.
+\]
+La fonction caractéristique de $X_T=\ln(S_T/F_T)$ s'écrit sous la forme « little trap » d'Albrecher et al.
+(2007), stable pour les maturités longues :
+\[
+\varphi(u) = \exp\big(C(u)+D(u)v_0\big),\quad
+D = \frac{\beta-d}{\sigma^2}\,\frac{1-e^{-dT}}{1-ge^{-dT}},\quad
+C = \frac{\kappa\theta}{\sigma^2}\Big[(\beta-d)T - 2\ln\frac{1-ge^{-dT}}{1-g}\Big],
+\]
+avec $\beta=\kappa-\rho\sigma iu$, $d=\sqrt{\beta^2+\sigma^2(iu+u^2)}$ et $g=(\beta-d)/(\beta+d)$.
+Le call se calcule par la formule de Lewis (2000), avec $k=\ln(F/K)$ :
+\[
+C = e^{-rT}\Big[F - \frac{\sqrt{FK}}{\pi}\int_0^\infty \mathrm{Re}\big(e^{iuk}\varphi(u-\tfrac i2)\big)\frac{du}{u^2+\frac14}\Big].
+\]
+L'intégrale est calculée par Gauss-Legendre à 256 n\oe uds sur $[0,250]$, vectorisée sur tous les strikes d'une
+maturité. La simulation utilise le schéma \textbf{QE} d'Andersen (2008) : la variance est tirée d'une loi
+quadratique-gaussienne ou exponentielle selon $\psi=s^2/m^2$, ce qui respecte $v\ge0$ même quand la
+condition de Feller est violée.
+
+\subsection{Calibration}
+On minimise $\sum_i\big(\sigma^{\text{Heston}}_{\text{impl}}(K_i,T_i;\Theta)-\sigma^{\text{marché}}_i\big)^2$ sur
+$\Theta=(v_0,\kappa,\theta,\sigma,\rho)$ par moindres carrés bornés (région de confiance), à partir de 6
+points de départ. On price les options hors de la monnaie (puts si $K<F$, calls sinon) pour inverser des prix bien
+conditionnés. L'inversion en volatilité se fait par Newton vectorisé, démarré à la vol de marché. Son écart avec
+une inversion de Brent est au plus de $2{,}0\cdot 10^{-13}$.
+
+\section{Données}
+Les sites de cotations (Yahoo Finance, CBOE, Deribit, Nasdaq) sont inaccessibles depuis l'environnement de calcul.
+On utilise donc deux surfaces de volatilité implicite \textbf{publiées}, que la suite de tests de la bibliothèque
+QuantLib reprend comme données de référence :
+\begin{itemize}
+\item \textbf{DAX} (Sepp, 2003) : 13 strikes de 3\,400 à 5\,600 $\times$ 8 maturités de 2 semaines à 2 ans, spot 4\,468,17,
+courbe de taux zéro-coupon de 3,41\,\% à 4,01\,\%, pas de dividende (indice de performance). Soit 104 cotations.
+\item \textbf{Andreasen-Huge (2010)} : surface d'un indice actions au 1\textsuperscript{er} mars 2010, spot 2\,772,7,
+12 maturités de 9 jours à 5,8 ans, moneyness de 0,51 à 1,47, taux et dividendes nuls dans la donnée publiée.
+Soit 155 cotations.
+\end{itemize}
+La surface DAX permet une validation externe : Sepp (2003) publie la somme des carrés des erreurs de calibration
+de Heston (177,2 en points de volatilité au carré). Le module \texttt{data\_loading} lit aussi un fichier personnel
+(maturité, strike, volatilité implicite), par exemple une chaîne d'options exportée d'un terminal.
+
+\section{Résultats}
+\subsection{Monte-Carlo : convergence et réduction de variance}
+\begin{figure}[H]\centering\includegraphics[width=.72\textwidth]{01_mc_convergence.png}
+\caption{Erreur quadratique moyenne (40 répétitions indépendantes) contre le prix exact.}\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{lcccccc}\toprule
+Méthode & RMSE & Err.-type & Couv. 95\,\% & Pente & Réd. var. & Gain eff. \\\midrule
+MC simple & $3{,}0\cdot 10^{-2}$ & $2{,}8\cdot 10^{-2}$ & 88\,\% & -0{,}51 & 1{,}0 & 1{,}0 \\
+Antithétique & $1{,}9\cdot 10^{-2}$ & $2{,}1\cdot 10^{-2}$ & 98\,\% & -0{,}50 & 2{,}4 & 3{,}8 \\
+Variable de contrôle & $1{,}1\cdot 10^{-2}$ & $1{,}1\cdot 10^{-2}$ & 95\,\% & -0{,}50 & 6{,}8 & 5{,}0 \\
+Antithétique + contrôle & $5{,}0\cdot 10^{-3}$ & $5{,}7\cdot 10^{-3}$ & 95\,\% & -0{,}52 & 36{,}1 & 42{,}0 \\
+QMC Sobol brouillé & $1{,}6\cdot 10^{-4}$ & $1{,}6\cdot 10^{-4}$ & 90\,\% & -1{,}01 & 32\,712{,}1 & 15\,411{,}1 \\
+\bottomrule\end{tabular}
+\caption{Call européen, $N = 262\,144$. Le gain d'efficacité est $(\text{variance}\times\text{temps})_{\text{simple}}/(\text{variance}\times\text{temps})$.}\end{table}
+Les estimateurs Monte-Carlo convergent en $N^{-1/2}$ (pentes proches de $-0{,}5$). Les erreurs-types annoncées
+correspondent aux erreurs réelles : la couverture des intervalles à 95\,\% est proche de sa valeur nominale.
+Pour un call à la monnaie, les variables antithétiques seules divisent la variance par 2{,}4 seulement, parce
+que le payoff est loin d'être linéaire en $Z$. La variable de contrôle la divise par 6{,}8, et la combinaison
+des deux par 36. Le quasi-Monte-Carlo change d'ordre : pente de -1{,}01, proche de $N^{-1}$. En dimension 1
+et pour un payoff aussi régulier, c'est la méthode de loin la plus efficace.
+
+\subsection{Différences finies : ordre 2 et stabilité du gamma}
+\begin{figure}[H]\centering
+\includegraphics[width=.49\textwidth]{02_pde_convergence.png}\hfill
+\includegraphics[width=.49\textwidth]{03_pde_gamma_oscillations.png}
+\caption{À gauche : erreurs du prix, du delta et du gamma. À droite : gamma avec 10 pas de temps et payoff non lissé.}\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{rrcccr}\toprule
+$N_x$ & $N_t$ & Erreur prix & Erreur delta & Erreur gamma & Temps (ms) \\\midrule
+50 & 25 & $3{,}8\cdot 10^{-3}$ & $5{,}2\cdot 10^{-4}$ & $5{,}8\cdot 10^{-6}$ & 1{,}6 \\
+100 & 50 & $9{,}6\cdot 10^{-4}$ & $1{,}3\cdot 10^{-4}$ & $1{,}3\cdot 10^{-6}$ & 2{,}4 \\
+200 & 100 & $2{,}4\cdot 10^{-4}$ & $3{,}2\cdot 10^{-5}$ & $3{,}2\cdot 10^{-7}$ & 4{,}7 \\
+400 & 200 & $6{,}0\cdot 10^{-5}$ & $8{,}1\cdot 10^{-6}$ & $7{,}9\cdot 10^{-8}$ & 9{,}5 \\
+800 & 400 & $1{,}5\cdot 10^{-5}$ & $2{,}0\cdot 10^{-6}$ & $2{,}0\cdot 10^{-8}$ & 23{,}5 \\
+1600 & 800 & $3{,}8\cdot 10^{-6}$ & $5{,}1\cdot 10^{-7}$ & $5{,}0\cdot 10^{-9}$ & 62{,}4 \\
+\bottomrule\end{tabular}
+\caption{Crank-Nicolson avec démarrage de Rannacher et payoff lissé.}\end{table}
+Les ordres de convergence observés sont 1{,}99 (prix), 2{,}00 (delta) et 2{,}04 (gamma) : le lissage du payoff et le
+démarrage de Rannacher rendent l'ordre 2 théorique visible jusqu'au gamma. Sans eux, avec des pas de temps grands, Crank-Nicolson pur
+oscille autour du strike : l'erreur sur le gamma à la monnaie vaut 2{,}47, contre $1{,}0\cdot 10^{-4}$ avec
+Rannacher et $1{,}6\cdot 10^{-3}$ avec Euler implicite. Ce dernier est stable mais seulement d'ordre 1 en temps
+(ordre observé 1{,}00, contre 1{,}70 pour Rannacher).
+
+\subsection{Coût pour une précision donnée}
+\begin{table}[H]\centering\small
+\begin{tabular}{lr}\toprule
+Méthode & Temps pour une erreur de $10^{-3}$ (ms) \\\midrule
+MC simple & 5\,997{,}9 \\
+Antithétique & 1\,889{,}1 \\
+Variable de contrôle & 1\,414{,}1 \\
+Antithétique + contrôle & 146{,}7 \\
+QMC Sobol brouillé & 2{,}8 \\
+EDP Crank-Nicolson + Rannacher (grille 100 $\times$ 50) & 2{,}4 \\
+\bottomrule\end{tabular}
+\caption{Temps estimés à partir de la loi d'erreur mesurée (RMSE $\propto N^{\text{pente}}$, temps $\propto N$).}\end{table}
+En dimension 1, l'EDP atteint une erreur d'un dixième de centime en 2{,}4~ms, environ 2\,524 fois plus vite que le
+Monte-Carlo simple (6{,}0~s). Les réductions de variance comblent une grande partie de l'écart
+(147~ms). L'avantage des différences finies disparaît cependant avec la dimension : le coût d'une grille croît
+exponentiellement avec le nombre de facteurs, celui du Monte-Carlo non. C'est pourquoi le projet utilise la simulation pour Heston
+avec barrière (deux facteurs, chemin dépendant).
+
+\subsection{Greeks}
+\begin{table}[H]\centering\small
+\begin{tabular}{lccc}\toprule
+Méthode & Delta & Gamma & Vega \\\midrule
+analytique & 0{,}5987 & 0{,}01933 & 38{,}67 \\
+EDP (Crank-Nicolson) & 0{,}5987 & 0{,}01933 & -- \\
+MC trajectoriel & 0{,}5998 (0{,}0006) & -- & 38{,}79 (0{,}08) \\
+MC rapport de vraisemblance & 0{,}6008 (0{,}0014) & 0{,}01947 (0{,}00014) & 38{,}94 (0{,}27) \\
+MC mixte (pathwise-LR) & -- & 0{,}01939 (0{,}00004) & -- \\
+MC diff. finies (CRN) & 0{,}5996 (0{,}0006) & 0{,}01930 (0{,}00011) & 38{,}79 (0{,}08) \\
+\bottomrule\end{tabular}
+\caption{Greeks du call de référence. Monte-Carlo : $10^6$ trajectoires, erreur-type entre parenthèses.}\end{table}
+L'EDP donne delta, gamma et theta pour le coût d'un seul pricing, avec 5 à 6 chiffres significatifs exacts. En Monte-Carlo, la méthode
+trajectorielle est la plus précise pour delta et vega. Elle ne s'applique pas au gamma, car la dérivée du payoff est
+discontinue. Le rapport de vraisemblance traite tous les Greeks, mais sa variance est 6 à 13 fois plus grande ici. L'estimateur
+mixte donne le gamma le plus précis. Les différences finies à nombres aléatoires communs sont simples, mais elles
+ajoutent un biais en $O(h^2)$.
+
+\subsection{Options à barrière}
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{04_barrier_monitoring.png}
+\caption{Prix en fonction du nombre de dates de surveillance (100\,000 trajectoires, IC à 95\,\%).}\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{rccc}\toprule
+$m$ & MC discret & Formule + BGK & MC + pont brownien \\\midrule
+12 & 9{,}224 (0{,}005) & 9{,}211 & 8{,}955 (0{,}007) \\
+52 & 9{,}106 (0{,}007) & 9{,}094 & 8{,}948 (0{,}008) \\
+252 & 9{,}018 (0{,}008) & 9{,}015 & 8{,}936 (0{,}009) \\
+1000 & 8{,}970 (0{,}009) & 8{,}977 & 8{,}941 (0{,}009) \\
+\midrule
+\multicolumn{4}{l}{\textit{Up-and-out}} \\
+12 & 4{,}079 (0{,}021) & 4{,}207 & 3{,}232 (0{,}017) \\
+52 & 3{,}658 (0{,}020) & 3{,}683 & 3{,}196 (0{,}018) \\
+252 & 3{,}373 (0{,}019) & 3{,}420 & 3{,}232 (0{,}019) \\
+1000 & 3{,}329 (0{,}019) & 3{,}312 & 3{,}215 (0{,}019) \\
+\bottomrule\end{tabular}
+\caption{Haut : down-and-out ($H=85$, exact continu 8{,}9364). Bas : up-and-out ($H=130$, exact continu 3{,}2027).}\end{table}
+L'EDP, avec la barrière posée sur un bord de la grille, retrouve les formules fermées (8{,}9364 contre 8{,}9364, et 3{,}2027 contre
+3{,}2027) et garde l'ordre 2 (2{,}00 et 2{,}00). En Monte-Carlo, la surveillance discrète surestime le prix de la version continue,
+car une trajectoire peut franchir la barrière entre deux dates sans être détectée. Avec 12 dates, l'up-and-out discret vaut 27\,\% de plus
+que le continu : la fréquence de surveillance est une clause économique du contrat, pas un détail numérique. La correction BGK
+approche bien le prix discret dès 50 dates. La correction par pont brownien donne le prix continu sans biais dès 12 dates : sur 20 graines, l'écart moyen au prix exact est de $-4\cdot10^{-4}$ pour une erreur-type de $2\cdot10^{-3}$.
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{05_barrier_profiles.png}
+\caption{Prix et gamma en fonction du spot (EDP). L'up-and-out a un gamma fortement négatif près de la barrière.}\end{figure}
+L'up-and-out a un delta presque nul à la monnaie (0{,}0499) et un gamma négatif (-0{,}0112) : la couverture d'une barrière
+haute est instable, ce qui explique les primes de couverture que demandent les teneurs de marché sur ces produits.
+
+\subsection{Heston : validation}
+Pour les paramètres de Fang et Oosterlee (2008) ($S_0=K=100$, $T=1$, $r=q=0$, $\kappa=1{,}5768$, $\theta=0{,}0398$,
+$\sigma=0{,}5751$, $\rho=-0{,}5711$, $v_0=0{,}0175$), la valeur de référence est 5{,}785155450. La formule de Lewis donne
+5{,}785155434 par Gauss-Legendre et 5{,}785155434 par intégration adaptative. Le Monte-Carlo QE (200\,000 trajectoires, 252 pas) donne
+5{,}775 (erreur-type 0{,}018). Quand $\sigma\to0$, les prix Heston retrouvent Black-Scholes à $10^{-6}$ près (test unitaire).
+
+\subsection{Calibration de Heston sur les surfaces de marché}
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{06_calibration_dax.png}
+\caption{DAX : smiles de marché (points) et smiles Heston calibrés (traits).}\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{lcccc}\toprule
+& DAX & DAX sans 2 sem. & AH 2010 & AH 2010 sans 9 j \\\midrule
+$v_0$ & 0{,}1957 & 0{,}1453 & 0{,}0560 & 0{,}0545 \\
+$\kappa$ & 15{,}6627 & 5{,}8235 & 0{,}9385 & 0{,}6331 \\
+$\theta$ & 0{,}0746 & 0{,}0711 & 0{,}0973 & 0{,}1069 \\
+$\sigma$ & 3{,}3619 & 1{,}5416 & 0{,}7313 & 0{,}5834 \\
+$\rho$ & -0{,}5115 & -0{,}5716 & -0{,}6492 & -0{,}6700 \\
+\midrule
+Feller $2\kappa\theta-\sigma^2$ & -8{,}966 & -1{,}548 & -0{,}352 & -0{,}205 \\
+RMSE (points de vol) & 1{,}31 & 0{,}54 & 0{,}62 & 0{,}38 \\
+Erreur max. (points de vol) & 5{,}14 & -- & 3{,}44 & -- \\
+Nombre de cotations & 104 & 91 & 155 & -- \\
+\bottomrule\end{tabular}
+\caption{Paramètres calibrés et qualité de l'ajustement.}\end{table}
+Sur le DAX, la somme des carrés des erreurs vaut 177{,}23, contre 177,2 chez Sepp (2003) et dans QuantLib. C'est une
+validation externe de toute la chaîne : fonction caractéristique, intégration, courbe de taux, inversion en volatilité et
+optimiseur. Les 6 points de départ convergent vers le même minimum (écart de $2{,}0\cdot 10^{-8}$), en 4~s au total.
+L'erreur moyenne de 1{,}31 point de vol cache cependant deux limites connues du modèle :
+\begin{itemize}
+\item \textbf{Maturités courtes.} L'erreur atteint 2{,}37 points à 2 semaines, contre 0{,}61 autour d'un an. Pour produire le
+smile très prononcé des échéances courtes, l'optimiseur pousse la vol de la vol à $\sigma=3{,}36$ et le retour à la moyenne à
+$\kappa=15{,}7$, des valeurs peu réalistes qui violent largement la condition de Feller. Si l'on retire l'échéance de 2 semaines,
+on obtient $\kappa=5{,}8$, $\sigma=1{,}54$ et une erreur de 0{,}54 point : les paramètres sont instables, et
+une diffusion seule ne génère pas assez de skew à court terme. Des sauts (Bates) ou une volatilité rugueuse y remédient.
+\item \textbf{Maturités longues.} Au-delà d'un an, Heston produit un skew trop plat pour les strikes hauts : avec un seul jeu de
+paramètres, le modèle ne peut pas ajuster à la fois la pente courte et la pente longue.
+\end{itemize}
+Sur la surface d'Andreasen-Huge, l'ajustement est meilleur (0{,}62 point de vol) avec des paramètres plus classiques, mais la
+même faiblesse apparaît sur l'échéance de 9 jours (figure~\ref{fig:ah}).
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{07_calibration_ah2010.png}
+\caption{Surface d'Andreasen-Huge (1\textsuperscript{er} mars 2010) : marché et Heston calibré.}\label{fig:ah}\end{figure}
+
+\subsection{Risque de modèle sur les options à barrière}
+Les deux modèles sont maintenant appliqués aux calls à barrière d'un an sur le DAX ($K=S_0$, $r=3{,}70\,\%$ lu sur la courbe).
+Heston est simulé par QE (200\,000 trajectoires, 252 pas, pont brownien avec la variance locale du pas).
+Sur le call vanille, le Monte-Carlo donne 557{,}1 (erreur-type 1{,}7), contre 554{,}6 par Fourier.
+On compare au prix Black-Scholes avec la vol implicite ATM du modèle (26{,}9\,\%) ou avec la vol implicite au niveau de la barrière.
+\begin{figure}[H]\centering\includegraphics[width=.8\textwidth]{08_exotic_model_risk.png}
+\caption{Prix des calls à barrière 1 an sous Heston calibré et sous Black-Scholes.}\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{lccccc}\toprule
+Option & Heston (e.-t.) & BS vol ATM & Écart & BS vol en $H$ (vol) & Écart \\\midrule
+down-and-out, $H = 85\,\%\,S_0$ & 468{,}4 (1{,}7) & 482{,}6 & 3\,\% & 503{,}0 (29{,}6\,\%) & 7\,\% \\
+down-and-out, $H = 95\,\%\,S_0$ & 237{,}9 (1{,}3) & 232{,}8 & -2\,\% & 232{,}8 (27{,}7\,\%) & -2\,\% \\
+up-and-out, $H = 115\,\%\,S_0$ & 25{,}1 (0{,}2) & 9{,}8 & -61\,\% & 12{,}2 (24{,}9\,\%) & -52\,\% \\
+up-and-out, $H = 130\,\%\,S_0$ & 167{,}2 (0{,}7) & 84{,}6 & -49\,\% & 109{,}3 (23{,}6\,\%) & -35\,\% \\
+\bottomrule\end{tabular}
+\caption{Les écarts sont relatifs au prix Heston.}\end{table}
+Les deux modèles s'accordent sur le call vanille ATM, mais pas sur les barrières. Black-Scholes sous-évalue les up-and-out de
+61\,\% ($H=115\,\%$) et 49\,\% ($H=130\,\%$). Sous Heston calibré, la corrélation négative fait baisser la volatilité quand
+l'indice monte, et les trajectoires haussières touchent donc moins souvent la barrière. Prendre la vol implicite au niveau de la barrière
+ne suffit pas à corriger l'écart : le prix d'une barrière dépend de la dynamique du smile, pas seulement du smile du jour. Pour les
+down-and-out, les écarts sont plus faibles (3\,\% et 2\,\%). Le résultat est robuste à la discrétisation : avec 1\,000 pas au lieu de
+252, l'up-and-out à 115\,\% vaut 25{,}6 au lieu de 25{,}0 (erreur-type 0{,}4).
+
+\section{Conclusions et limites}
+\begin{itemize}
+\item En dimension 1, les \textbf{différences finies} (Crank-Nicolson + Rannacher, payoff lissé) sont imbattables : ordre 2, Greeks
+gratuits et stables, barrière continue traitée exactement. Le \textbf{Monte-Carlo} a besoin de réductions de variance pour rivaliser, mais
+il reste la méthode naturelle dès que la dimension ou la dépendance au chemin augmente.
+\item Les \textbf{barrières} montrent l'importance de la modélisation fine : surveillance discrète contre continue (jusqu'à
+27\,\% d'écart), correction BGK et pont brownien, et gamma instable près d'une barrière haute.
+\item \textbf{Heston} reproduit le résultat de calibration publié sur le DAX. Il ajuste correctement les maturités de 3 mois à 1 an, mais il
+manque de skew à court terme et ses paramètres sont instables. Il change fortement le prix des barrières hautes par rapport à Black-Scholes.
+\item \textbf{Limites} : les surfaces utilisées sont publiées et anciennes, car les cotations en direct sont inaccessibles depuis
+l'environnement de calcul. Le module de chargement accepte une chaîne d'options récente. Les extensions naturelles sont le modèle
+de Bates (sauts), la volatilité locale (Dupire) pour comparer le prix des barrières entre modèles qui reproduisent tous la même surface,
+et un schéma ADI pour l'EDP de Heston en deux dimensions.
+\end{itemize}
+
+\section*{Références}
+\small
+Albrecher, H., Mayer, P., Schoutens, W., Tistaert, J. (2007). The little Heston trap. \emph{Wilmott Magazine}.\\
+Andersen, L. (2008). Simple and efficient simulation of the Heston stochastic volatility model. \emph{Journal of Computational Finance} 11(3).\\
+Andreasen, J., Huge, B. (2010). Volatility interpolation. \emph{Risk}, mars 2011 (SSRN 1694972).\\
+Broadie, M., Glasserman, P., Kou, S. (1997). A continuity correction for discrete barrier options. \emph{Mathematical Finance} 7(4).\\
+Fang, F., Oosterlee, C. (2008). A novel pricing method for European options based on Fourier-cosine series expansions. \emph{SIAM J. Sci. Comput.} 31(2).\\
+Glasserman, P. (2003). \emph{Monte Carlo Methods in Financial Engineering}. Springer.\\
+Heston, S. (1993). A closed-form solution for options with stochastic volatility. \emph{Review of Financial Studies} 6(2).\\
+Lewis, A. (2000). \emph{Option Valuation under Stochastic Volatility}. Finance Press.\\
+Rannacher, R. (1984). Finite element solution of diffusion problems with irregular data. \emph{Numerische Mathematik} 43.\\
+Sepp, A. (2003). Pricing European-style options under jump diffusion processes with stochastic volatility: applications of Fourier transform. Université de Tartu.\\
+QuantLib, suite de tests (\texttt{hestonmodel.cpp}, \texttt{andreasenhugevolatilityinterpl.cpp}), \url{https://github.com/lballabio/QuantLib}.
+\end{document}
