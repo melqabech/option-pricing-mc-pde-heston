@@ -30,7 +30,7 @@ de modèle** sur les options à barrière.
 |---|---|
 | Monte-Carlo simple | ≈ 6 s |
 | antithétique + variable de contrôle (variance ÷ 36) | ≈ 150 ms |
-| quasi-Monte-Carlo Sobol (erreur en N⁻¹) | ≈ 3 ms |
+| quasi-Monte-Carlo Sobol (erreur en N⁻¹) | ≈ 6 ms (dont ≈ 5 ms de coût fixe de génération) |
 | **Crank-Nicolson + Rannacher** (grille 100 × 50) | **≈ 2 ms** |
 
 - L'EDP converge à l'ordre 2 pour le prix, le delta et le gamma (ordres observés 1,99 / 2,00 / 2,04).
